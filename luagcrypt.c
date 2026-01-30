@@ -193,6 +193,36 @@ get_tag_length(LgcryptCipher *state)
 #endif
 }
 
+typedef union {
+    struct {
+        uint64_t msg_len;
+        uint64_t aad_len;
+        uint64_t auth_len;
+     };
+     uint64_t buffer[3];
+} ccm_length_t;
+
+static int
+lgcrypt_cipher_setccmlen(lua_State *L)
+{
+    LgcryptCipher *state = checkCipher(L, 1);
+    gcry_error_t err;
+
+    if (state->mode == GCRY_CIPHER_MODE_CCM) {
+        ccm_length_t ccm_len = {
+            .msg_len=luaL_checkint(L, 2),
+            .aad_len=luaL_checkint(L, 3),
+            .auth_len=luaL_checkint(L, 4)
+        };
+        err = gcry_cipher_ctl(state->h, GCRYCTL_SET_CCM_LENGTHS, ccm_len.buffer, sizeof(ccm_length_t));
+        if (err) {
+            luaL_error(L, "gcry_cipher_ctl() failed with %s", gcry_strerror(err));
+        }
+    }
+    return 0;
+}
+
+
 static int
 lgcrypt_cipher_gettag(lua_State *L)
 {
@@ -284,6 +314,7 @@ static const struct luaL_Reg lgcrypt_cipher_meta[] = {
 #if GCRYPT_VERSION_NUMBER >= 0x010600 /* 1.6.0 */
     {"authenticate",    lgcrypt_cipher_authenticate},
     {"gettag",          lgcrypt_cipher_gettag},
+    {"setccmlen",       lgcrypt_cipher_setccmlen},
     {"checktag",        lgcrypt_cipher_checktag},
 #endif
     {"encrypt",         lgcrypt_cipher_encrypt},
