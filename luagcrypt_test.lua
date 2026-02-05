@@ -22,6 +22,7 @@ end
 function test_check_version()
     -- Request version
     assert(gcrypt.check_version())
+    print("Version of libgcrypt is »"..gcrypt.check_version().."«")
     -- Minimum supported version
     assert(gcrypt.check_version("1.4.2"))
     -- Should return nil if the version is not supported
@@ -127,6 +128,47 @@ function test_aes_cbc_128()
     assert(plaintext == "Single block msg")
 end
 
+function test_aes_ccm_128_tag_4()
+    local tag_len = 4
+    local atag = fromhex("b90bd238")
+    local plaintexts = {
+        "auth_only",
+        "encrypted_data"
+    }
+    local ciphertexts = {
+        fromhex("617574685f6f6e6c79"),           -- hex for »auth_only«
+        fromhex("5dc16f85e6830cfe430f6c99743e")  -- just the second part of plaintexts encrypted
+    }
+
+    -- encrypting …
+    local cipher = gcrypt.Cipher(gcrypt.CIPHER_AES128, gcrypt.CIPHER_MODE_CCM)
+    cipher:setkey(fromhex("deadbeefd0c0ffeedeadbeefd0c0ffee"))  -- 16 bytes
+    cipher:setiv(fromhex("00112233445566778899001122"))  -- 13 bytes!
+    cipher:setccmlen(
+        plaintexts[2]:len(),  -- encrypted data len
+        plaintexts[1]:len(),  -- additional data len
+        tag_len               -- tag len
+    )
+
+    cipher:authenticate(plaintexts[1])
+    local encrypted = cipher:encrypt(plaintexts[2])
+
+    assert(encrypted:len() == plaintexts[2]:len())
+    assert(encrypted == ciphertexts[2])
+    assert(cipher:gettag() == atag)
+
+    cipher:reset()
+
+    -- decrypting …
+    cipher:setkey(fromhex("deadbeefd0c0ffeedeadbeefd0c0ffee"))
+    cipher:setiv(fromhex("00112233445566778899001122"))
+    cipher:setccmlen(encrypted:len(), ciphertexts[1]:len(), atag:len() )
+
+    cipher:authenticate(ciphertexts[1])
+    assert(cipher:decrypt(encrypted) == plaintexts[2])
+    cipher:checktag(atag)
+end
+
 function test_aes_ctr_192()
     -- RFC 3686 -- 6. Test Vectors (Test Vector #6)
     local counter_iv_one = fromhex("0007bdfd5cbd60278dcc091200000001")
@@ -177,7 +219,9 @@ function test_aes_gcm_128()
 
     cipher:reset()
     cipher:setiv(iv)
+    cipher:authenticate(adata)
     assert(cipher:decrypt(ciphertext_spec) == plaintext_spec)
+    cipher:checktag(atag)
 end
 
 function test_hmac_sha256()
@@ -289,6 +333,7 @@ local all_tests = {
     {"test_aes_cbc_128",    test_aes_cbc_128},
     {"test_aes_ctr_192",    test_aes_ctr_192},
     {"test_aes_gcm_128",    test_aes_gcm_128},
+    {"test_aes_ccm_128_tag_4", test_aes_ccm_128_tag_4},
     {"test_hmac_sha256",    test_hmac_sha256},
     {"test_sha256",         test_sha256},
     {"test_cipher_bad",     test_cipher_bad},
