@@ -291,6 +291,7 @@ static const struct luaL_Reg lgcrypt_cipher_meta[] = {
     {NULL,              NULL}
 };
 /* }}} */
+
 /* {{{ Message digests */
 typedef struct {
     gcry_md_hd_t h;
@@ -431,6 +432,165 @@ static const struct luaL_Reg lgcrypt_hash_meta[] = {
 };
 /* }}} */
 
+/* {{{ Message authentication codes */
+typedef struct {
+    gcry_mac_hd_t h;
+} LgcryptMac;
+
+/* Initializes a new gcrypt.MAC userdata and pushes it on the stack. */
+static LgcryptMac *
+lgcrypt_mac_new(lua_State *L)
+{
+    LgcryptMac *state;
+
+    state = (LgcryptMac *) lua_newuserdata(L, sizeof(LgcryptMac));
+    state->h = NULL;
+    luaL_getmetatable(L, "gcrypt.MAC");
+    lua_setmetatable(L, -2);
+    return state;
+}
+
+static int
+lgcrypt_mac_open(lua_State *L)
+{
+    int algo;
+    unsigned int flags;
+    LgcryptMac *state;
+    gcry_error_t err;
+
+    algo = luaL_checkint(L, 1);
+    flags = (unsigned int)luaL_optinteger(L, 2, 0);
+
+    state = lgcrypt_mac_new(L);
+
+    err = gcry_mac_open(&state->h, algo, flags, NULL);
+    if (err) {
+        lua_pop(L, 1);
+        luaL_error(L, "gcry_mac_open() failed with %s", gcry_strerror(err));
+    }
+    return 1;
+}
+
+static LgcryptMac *
+getMac(lua_State *L, int arg)
+{
+    return (LgcryptMac *)luaL_checkudata(L, arg, "gcrypt.MAC");
+}
+
+static LgcryptMac *
+checkMac(lua_State *L, int arg)
+{
+    LgcryptMac *state = getMac(L, arg);
+    if (!state->h) {
+        luaL_error(L, "Called into a dead object");
+    }
+    return state;
+}
+
+static int
+lgcrypt_mac___gc(lua_State *L)
+{
+    LgcryptMac *state = getMac(L, 1);
+
+    if (state->h) {
+        gcry_mac_close(state->h);
+        state->h = NULL;
+    }
+    return 0;
+}
+
+
+static int
+lgcrypt_mac_setkey(lua_State *L)
+{
+    LgcryptMac *state = checkMac(L, 1);
+    size_t key_len;
+    const char *key = luaL_checklstring(L, 2, &key_len);
+    gcry_error_t err;
+
+    err = gcry_mac_setkey(state->h, key, key_len);
+    if (err) {
+        luaL_error(L, "gcry_mac_setkey() failed with %s", gcry_strerror(err));
+    }
+    return 0;
+}
+
+static int
+lgcrypt_mac_setiv(lua_State *L)
+{
+    LgcryptMac *state = checkMac(L, 1);
+    size_t iv_len;
+    const char *iv = luaL_checklstring(L, 2, &iv_len);
+    gcry_error_t err;
+
+    err = gcry_mac_setiv(state->h, iv, iv_len);
+    if (err) {
+        luaL_error(L, "gcry_mac_setiv() failed with %s", gcry_strerror(err));
+    }
+    return 0;
+}
+
+static int
+lgcrypt_mac_reset(lua_State *L)
+{
+    LgcryptMac *state = checkMac(L, 1);
+    gcry_mac_reset(state->h);
+    return 0;
+}
+
+static int
+lgcrypt_mac_write(lua_State *L)
+{
+    LgcryptMac *state = checkMac(L, 1);
+    size_t buffer_len;
+    const char *buffer = luaL_checklstring(L, 2, &buffer_len);
+
+    gcry_mac_write(state->h, buffer, buffer_len);
+    return 0;
+}
+
+static int
+lgcrypt_mac_read(lua_State *L)
+{
+    LgcryptMac *state = checkMac(L, 1);
+    char *mac;
+    size_t mac_len;
+    int algo;
+    gcry_error_t err;
+
+    algo = gcry_mac_get_algo(state->h);
+    mac_len = gcry_mac_get_algo_maclen(algo);
+    if (!mac_len) {
+        luaL_error(L, "Invalid MAC length detected");
+    }
+    mac = lua_newuserdata(L, mac_len);
+    err = gcry_mac_read(state->h, mac, &mac_len);
+    if (err) {
+        lua_pop(L, 1);
+        luaL_error(L, "lgcrypt_mac_read() failed with %s", gcry_strerror(err));
+    }
+    if (!mac) {
+        luaL_error(L, "Failed to obtain MAC");
+    }
+    lua_pushlstring(L, (const char *) mac, mac_len);
+    lua_remove(L, -2);
+    return 1;
+}
+
+
+
+/* https://gnupg.org/documentation/manuals/gcrypt/Working-with-MAC-algorithms.html */
+static const struct luaL_Reg lgcrypt_mac_meta[] = {
+    {"__gc",    lgcrypt_mac___gc},
+    {"setkey",  lgcrypt_mac_setkey},
+    {"setiv",   lgcrypt_mac_setiv},
+    {"reset",   lgcrypt_mac_reset},
+    {"write",   lgcrypt_mac_write},
+    {"read",    lgcrypt_mac_read},
+    {NULL,      NULL}
+};
+/* }}} */
+
 static int
 lgcrypt_init(lua_State *L)
 {
@@ -459,6 +619,7 @@ static const struct luaL_Reg lgcrypt[] = {
     {"check_version",   lgcrypt_check_version},
     {"Cipher",          lgcrypt_cipher_open},
     {"Hash",            lgcrypt_hash_open},
+    {"MAC",             lgcrypt_mac_open},
     {NULL, NULL}
 };
 
@@ -477,6 +638,7 @@ luaopen_luagcrypt(lua_State *L)
 {
     register_metatable(L, "gcrypt.Cipher", lgcrypt_cipher_meta);
     register_metatable(L, "gcrypt.Hash",   lgcrypt_hash_meta);
+    register_metatable(L, "gcrypt.MAC",   lgcrypt_mac_meta);
 
     luaL_newlib(L, lgcrypt);
 
@@ -574,6 +736,64 @@ luaopen_luagcrypt(lua_State *L)
 #endif
 
     INT_GCRY(MD_FLAG_HMAC);
+
+    INT_GCRY(MAC_HMAC_SHA256);
+    INT_GCRY(MAC_HMAC_SHA256);
+    INT_GCRY(MAC_HMAC_SHA224);
+    INT_GCRY(MAC_HMAC_SHA512);
+    INT_GCRY(MAC_HMAC_SHA384);
+    INT_GCRY(MAC_HMAC_SHA1);
+    INT_GCRY(MAC_HMAC_MD5);
+    INT_GCRY(MAC_HMAC_MD4);
+    INT_GCRY(MAC_HMAC_RMD160);
+    INT_GCRY(MAC_HMAC_TIGER1);
+    INT_GCRY(MAC_HMAC_WHIRLPOOL);
+    INT_GCRY(MAC_HMAC_GOSTR3411_94);
+    INT_GCRY(MAC_HMAC_STRIBOG256);
+    INT_GCRY(MAC_HMAC_STRIBOG512);
+    INT_GCRY(MAC_HMAC_MD2);
+    INT_GCRY(MAC_HMAC_SHA3_224);
+    INT_GCRY(MAC_HMAC_SHA3_256);
+    INT_GCRY(MAC_HMAC_SHA3_384);
+    INT_GCRY(MAC_HMAC_SHA3_512);
+    INT_GCRY(MAC_HMAC_GOSTR3411_CP);
+    INT_GCRY(MAC_HMAC_BLAKE2B_512);
+    INT_GCRY(MAC_HMAC_BLAKE2B_384);
+    INT_GCRY(MAC_HMAC_BLAKE2B_256);
+    INT_GCRY(MAC_HMAC_BLAKE2B_160);
+    INT_GCRY(MAC_HMAC_BLAKE2S_256);
+    INT_GCRY(MAC_HMAC_BLAKE2S_224);
+    INT_GCRY(MAC_HMAC_BLAKE2S_160);
+    INT_GCRY(MAC_HMAC_BLAKE2S_128);
+    INT_GCRY(MAC_HMAC_SM3);
+    INT_GCRY(MAC_HMAC_SHA512_256);
+    INT_GCRY(MAC_HMAC_SHA512_224);
+    INT_GCRY(MAC_CMAC_AES);
+    INT_GCRY(MAC_CMAC_3DES);
+    INT_GCRY(MAC_CMAC_CAMELLIA);
+    INT_GCRY(MAC_CMAC_CAST5);
+    INT_GCRY(MAC_CMAC_BLOWFISH);
+    INT_GCRY(MAC_CMAC_TWOFISH);
+    INT_GCRY(MAC_CMAC_SERPENT);
+    INT_GCRY(MAC_CMAC_SEED);
+    INT_GCRY(MAC_CMAC_RFC2268);
+    INT_GCRY(MAC_CMAC_IDEA);
+    INT_GCRY(MAC_CMAC_GOST28147);
+    INT_GCRY(MAC_CMAC_SM4);
+    INT_GCRY(MAC_GMAC_AES);
+    INT_GCRY(MAC_GMAC_CAMELLIA);
+    INT_GCRY(MAC_GMAC_TWOFISH);
+    INT_GCRY(MAC_GMAC_SERPENT);
+    INT_GCRY(MAC_GMAC_SEED);
+    INT_GCRY(MAC_POLY1305);
+    INT_GCRY(MAC_POLY1305_AES);
+    INT_GCRY(MAC_POLY1305_CAMELLIA);
+    INT_GCRY(MAC_POLY1305_TWOFISH);
+    INT_GCRY(MAC_POLY1305_SERPENT);
+    INT_GCRY(MAC_POLY1305_SEED);
+
+    INT_GCRY(MAC_FLAG_SECURE);
+
 #undef INT_GCRY
 
     return 1;
